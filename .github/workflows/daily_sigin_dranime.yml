@@ -21,95 +21,223 @@ jobs:
           COOKIES: ${{ secrets.DRANIME_COOKIES }}
           FORMHASH: ${{ secrets.DRANIME_FORMHASH }}
         run: |
-          #set -Eeuo pipefail
+          set -euo pipefail
+          #set -uo pipefail
+          #set -x
 
-          # ========= Basic configuration =========
+          # ==========================================
+          # DrAnime 自动签到
+          # ==========================================
+
+          BASE_URL="https://www.dranime.net"
+          SIGN_PAGE="${BASE_URL}/plugin.php?id=dsu_paulsign:sign"
+          SIGN_URL="${BASE_URL}/plugin.php?id=dsu_paulsign:sign&operation=qiandao&infloat=1&inajax=1"
+
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
-          REFERER="https://www.dranime.net/dsu_paulsign-sign.html"
-          CHECK_URL="https://www.dranime.net/dsu_paulsign-sign.html"
-          SIGN_URL="https://www.dranime.net/plugin.php?id=dsu_paulsign:sign&operation=qiandao&infloat=1&inajax=1"
 
-          # Send an HTTP request and append the HTTP status code
-          request() {
-              curl \
-                  -s \
-                  -L \
-                  --max-time 30 \
-                  --connect-timeout 10 \
-                  --retry 3 \
-                  --retry-delay 2 \
-                  --retry-all-errors \
-                  -w "\n%{http_code}" \
-                  -H "User-Agent: $UA" \
-                  -H "Referer: $REFERER" \
-                  -b "$COOKIES" \
-                  "$@"
+          # ------------------------------------------
+          # Cookie：在这里填入浏览器复制的完整 Cookie
+          # 注意不要公开或提交到 GitHub
+          # ------------------------------------------
+
+          COOKIE="$COOKIES"
+
+          # ------------------------------------------
+          # 签到参数
+          # ------------------------------------------
+
+          QDXQ="ym"
+          QDMODE="1"
+          FASTREPLY="0"
+
+          # 随机签到留言
+          MESSAGES=(
+              "今天也来签到啦"
+              "新的一天，继续努力"
+              "保持好心情"
+              "每天进步一点点"
+              "今天也要元气满满"
+              "坚持签到，积少成多"
+              "可口可乐，快乐每一天"
+              "生活愉快，天天开心"
+              "路过签到，感谢分享"
+              "祝大家今天都有好心情"
+          )
+
+          MESSAGE_COUNT=${#MESSAGES[@]}
+          TODAYSAY="${MESSAGES[$((RANDOM % MESSAGE_COUNT))]}"
+
+          # ------------------------------------------
+          # 临时文件
+          # ------------------------------------------
+
+          TMP_DIR="$(mktemp -d)"
+          COOKIE_JAR="$TMP_DIR/cookies.txt"
+          TMP_PAGE="$TMP_DIR/page.html"
+          TMP_RESULT="$TMP_DIR/result.html"
+
+          cleanup() {
+              rm -rf "$TMP_DIR"
+          }
+          trap cleanup EXIT
+
+          # ------------------------------------------
+          # 工具函数：从清理后的页面提取字段
+          # ------------------------------------------
+
+          extract_field() {
+              local pattern="$1"
+              echo "$CLEAN_BODY" | sed -n "$pattern" | head -n 1
           }
 
-          # Candidate messages for today's sign-in
-          sayings=("今天签到" "每日打卡" "我来啦" "加油！" "又是美好一天")
+          # ==========================================
+          # 第一步：获取签到页面
+          # ==========================================
 
-          # Randomly select a sign-in message
-          random_index=$(( RANDOM % ${#sayings[@]} ))
-          TODAYSAY="${sayings[$random_index]}"
+          echo
+          echo "=========================================="
+          echo "DrAnime 自动签到"
+          echo "运行时间：$(date '+%Y-%m-%d %H:%M:%S')"
+          echo "=========================================="
 
-          # ========= Check today's sign-in status =========
-          echo "Checking today's sign-in status..."
-          RESPONSE=$(request "$CHECK_URL")
+          echo
+          echo "[1/4] 正在获取签到页面..."
 
-          # Split the response into HTTP status code and response body
-          HTTP_CODE="${RESPONSE##*$'\n'}"
-          BODY="${RESPONSE%$'\n'*}"
+          HTTP_CODE=$(curl -sS -L \
+              -b "$COOKIE" \
+              -c "$COOKIE_JAR" \
+              -A "$UA" \
+              -e "$BASE_URL/" \
+              -o "$TMP_PAGE" \
+              -w "%{http_code}" \
+              "$SIGN_PAGE")
 
-          echo "HTTP status: ${HTTP_CODE}"          
-          if grep -q "您累计已签到" <<< "$BODY"; then
-            grep -B1 -A10 "您累计已签到" <<< "$BODY"
-          else
-            echo "Response body:"
-            echo "$BODY"
-            echo "====================================================="
-          fi
-
-          # Verify that the request completed successfully
-          if [ "$HTTP_CODE" -ne 200 ]; then
-              echo "❌ Failed to load sign-in page (HTTP $HTTP_CODE)"
-              echo "Response body: ${BODY}"
+          if [[ "$HTTP_CODE" != "200" ]]; then
+              echo "❌ 获取签到页面失败，HTTP：$HTTP_CODE"
               exit 1
           fi
 
-          # Exit if the account has already signed in today
-          if echo "$BODY" | grep -q "您今天已经签到过了或者签到时间还未开始"; then
-              printf "\nℹ️ Already signed in today or sign-in is not available yet.\n"
-              exit 0
+          echo "签到页面获取成功，HTTP：$HTTP_CODE"
+
+          # ==========================================
+          # 第二步：解析签到页面信息
+          # ==========================================
+
+          echo
+          echo "[2/4] 正在解析签到信息..."
+
+          BODY=$(cat "$TMP_PAGE")
+
+          # 提取 formhash，兼容两种属性顺序
+          FORMHASH=$(echo "$BODY" | grep -oE 'name="formhash"[^>]*value="[^"]+"' \
+              | head -n 1 \
+              | sed -E 's/.*value="([^"]+)".*/\1/' || true)
+
+          if [[ -z "$FORMHASH" ]]; then
+              FORMHASH=$(echo "$BODY" | grep -oE 'value="[a-zA-Z0-9]+"[^>]*name="formhash"' \
+                  | head -n 1 \
+                  | sed -E 's/value="([^"]+)".*/\1/' || true)
           fi
 
-          # ========= Submit today's sign-in =========
-          echo "Submitting sign-in request..."
-          RESPONSE=$(request "$SIGN_URL" \
+          if [[ -z "$FORMHASH" ]]; then
+              echo "❌ 获取 formhash 失败！"
+              echo "可能原因：Cookie 失效，或者页面结构发生变化。"
+              exit 1
+          fi
+
+          # 去除 HTML 标签并处理常见 HTML 实体
+          CLEAN_BODY=$(echo "$BODY" \
+              | sed -E 's/<[^>]+>/ /g' \
+              | sed -e 's/&nbsp;/ /g' \
+                    -e 's/&#160;/ /g' \
+                    -e 's/&amp;/\&/g' \
+                    -e 's/&quot;/"/g' \
+                    -e "s/&#39;/'/g" \
+                    -e 's/&lt;/</g' \
+                    -e 's/&gt;/>/g' \
+              | tr -s '[:space:]' ' ')
+
+          # 提取签到统计数据
+          TOTAL_DAYS=$(extract_field 's/.*您累计已签到:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+          MONTH_DAYS=$(extract_field 's/.*您本月已累计签到:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+          LAST_TIME=$(extract_field 's/.*您上次签到时间:[[:space:]]*\([0-9-]\{10\}[[:space:]][0-9:]\{5\}\).*/\1/p')
+          TOTAL_POINTS=$(extract_field 's/.*您目前获得的总奖励为:[^0-9]*\([0-9][0-9]*\).*/\1/p')
+          LAST_POINTS=$(extract_field 's/.*上次获得的奖励为:[^0-9]*\([0-9][0-9]*\).*/\1/p')
+          CURRENT_LV=$(extract_field 's/.*您目前的等级:[[:space:]]*\(\[[^]]*\][^ ,]*\).*/\1/p')
+          DAYS_TO_NEXT=$(extract_field 's/.*只需再签到[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+          NEXT_LV=$(extract_field 's/.*提升到下一个等级:[[:space:]]*\(\[[^]]*\][^ .]*\).*/\1/p')
+
+          # 输出签到信息
+          echo
+          echo "========== 当前签到信息 =========="
+          echo "累计签到：${TOTAL_DAYS:-未识别} 天"
+          echo "本月签到：${MONTH_DAYS:-未识别} 天"
+          echo "上次签到：${LAST_TIME:-未识别}"
+          echo "雪点总计：${TOTAL_POINTS:-未识别}"
+          echo "上次奖励：${LAST_POINTS:-未识别}"
+          echo "当前等级：${CURRENT_LV:-未识别}"
+          echo "距离下级：${DAYS_TO_NEXT:-未识别} 天"
+          echo "下一个等级：${NEXT_LV:-未识别}"
+          echo "----------------------------------"
+          echo "Formhash：$FORMHASH"
+          echo "获取时间：$(date '+%Y-%m-%d %H:%M:%S')"
+          echo "=================================="
+
+          # ==========================================
+          # 第三步：提交签到
+          # ==========================================
+
+          echo
+          echo "[3/4] 正在提交签到..."
+          echo "签到心情：$QDXQ"
+          echo "签到留言：$TODAYSAY"
+
+          HTTP_CODE=$(curl -sS -L \
+              -b "$COOKIE" \
+              -c "$COOKIE_JAR" \
+              -A "$UA" \
+              -e "$SIGN_PAGE" \
+              -H "Origin: $BASE_URL" \
               -H "Content-Type: application/x-www-form-urlencoded" \
               -H "Accept: */*" \
-              -H "Accept-Language: zh-CN,zh;q=0.9" \
-              --data-raw "formhash=${FORMHASH}&qdxq=ng&qdmode=1&todaysay=${TODAYSAY}&fastreply=0" \
-              --compressed)
+              -o "$TMP_RESULT" \
+              -w "%{http_code}" \
+              --data-raw "formhash=${FORMHASH}&qdxq=${QDXQ}&qdmode=${QDMODE}&fastreply=${FASTREPLY}" \
+              --data-urlencode "todaysay=${TODAYSAY}" \
+              "$SIGN_URL")
 
-          # Split the response into HTTP status code and response body
-          HTTP_CODE="${RESPONSE##*$'\n'}"
-          BODY="${RESPONSE%$'\n'*}"
+          # ==========================================
+          # 第四步：判断签到结果
+          # ==========================================
 
-          echo "HTTP status: ${HTTP_CODE}"
-          echo "Response body: ${BODY}"
+          echo
+          echo "[4/4] 正在检查签到结果..."
+          echo "HTTP 状态码：$HTTP_CODE"
 
-          # Verify that the request completed successfully
-          if [ "$HTTP_CODE" -ne 200 ]; then
-              echo "❌ Network or server error (HTTP $HTTP_CODE)"
+          if [[ "$HTTP_CODE" != "200" ]]; then
+              echo "❌ HTTP 请求失败"
               exit 1
-          fi
-
-          # Check whether the sign-in was successful
-          if [[ "$BODY" == *"签到成功"* ]]; then
-              echo "✅ Sign-in completed successfully!"
-              exit 0
+          elif grep -q "非法字符" "$TMP_RESULT"; then
+              echo "❌ Discuz 拒绝请求：检测到非法字符"
+              exit 1
+          elif grep -q "System Error" "$TMP_RESULT"; then
+              echo "❌ Discuz 系统错误"
+              exit 1
+          elif grep -qE "您今日已经签到|您今天已经签到|今日已签到|已经签到" "$TMP_RESULT"; then
+              echo "✅ 今日已经签到，无需重复操作"
+          elif grep -qE "签到成功|恭喜您.*签到" "$TMP_RESULT"; then
+              echo "🎉 本次签到成功！"
           else
-              echo "❌ Sign-in may have failed. Please check the response."
+              echo "⚠️ HTTP 请求成功，但无法确认签到结果"
+              echo
+              echo "服务器响应："
+              cat "$TMP_RESULT"
               exit 1
           fi
+
+          echo
+          echo "========== 服务器原始响应 =========="
+          cat "$TMP_RESULT"
+          echo
+          echo "===================================="
+          echo "脚本执行结束：$(date '+%Y-%m-%d %H:%M:%S')"
